@@ -615,49 +615,120 @@ impl CodeExplorer {
         })
         .detach();
     }
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Paint::new(self.prefs.dark);
+        let at_root = self.view.as_ref().is_none_or(|view| view.crumbs.len() <= 1);
+        let crumbs = self
+            .view
+            .as_ref()
+            .map(|view| view.crumbs.clone())
+            .unwrap_or_default();
         h_flex()
-            .h(px(66.))
-            .px_5()
-            .gap_4()
+            .h(px(44.))
+            .px_3()
+            .gap_2()
             .flex_shrink_0()
             .border_b_1()
             .border_color(p.border)
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .size_8()
-                            .rounded_lg()
-                            .bg(p.accent.opacity(0.15))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(IconName::ChartPie).text_color(p.accent)),
-                    )
-                    .child(
-                        v_flex()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Code Explorer"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted)
-                                    .child("A clearer view of your code"),
-                            ),
-                    ),
+                div()
+                    .id("app-mark")
+                    .flex_shrink_0()
+                    .text_color(p.accent)
+                    .child(Icon::new(IconName::ChartPie).small())
+                    .tooltip(|window, cx| Tooltip::new("Code Explorer").build(window, cx)),
             )
-            .child(div().flex_1())
+            .when(self.view.is_none(), |el| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Code Explorer"),
+                )
+            })
+            .when(self.view.is_some(), |el| {
+                el.child(
+                    Button::new("up")
+                        .small()
+                        .ghost()
+                        .icon(IconName::ArrowLeft)
+                        .tooltip("Parent directory · Alt+Left")
+                        .disabled(at_root)
+                        .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_1()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(crumbs.into_iter().enumerate().map(|(i, (label, path))| {
+                        let tooltip = path.display().to_string();
+                        h_flex()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .when(i > 0, |el| {
+                                el.child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .xsmall()
+                                        .text_color(p.muted),
+                                )
+                            })
+                            .child(
+                                Button::new(("crumb", i))
+                                    .small()
+                                    .ghost()
+                                    .label(label)
+                                    .tooltip(tooltip)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.navigate(path.clone(), cx)
+                                    })),
+                            )
+                    })),
+            )
+            .when(self.view_loading, |el| el.child(Spinner::new().small()))
+            .when(self.view.is_some(), |el| {
+                el.child(
+                    h_flex()
+                        .gap_1()
+                        .p(px(2.))
+                        .rounded_md()
+                        .bg(p.raised)
+                        .flex_shrink_0()
+                        .children(
+                            [
+                                (
+                                    SizeMetric::TotalLoc,
+                                    if compact { "LOC" } else { "Total LOC" },
+                                ),
+                                (
+                                    SizeMetric::CodeLoc,
+                                    if compact { "Code" } else { "Code LOC" },
+                                ),
+                                (SizeMetric::FileCount, "Files"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (metric, label))| {
+                                Button::new(("metric", i))
+                                    .small()
+                                    .ghost()
+                                    .label(label)
+                                    .tooltip(metric.label())
+                                    .selected(self.prefs.metric == metric)
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.metric(metric, cx)),
+                                    )
+                            }),
+                        ),
+                )
+            })
             .child(
                 Button::new("browse")
                     .small()
+                    .ghost()
                     .icon(IconName::FolderOpen)
-                    .label("Open folder")
                     .tooltip("Open folder · Ctrl+O")
                     .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
             )
@@ -666,27 +737,37 @@ impl CodeExplorer {
                     .small()
                     .ghost()
                     .icon(IconName::GitHub)
-                    .label("Source")
+                    .tooltip("Open a path or HTTPS repository")
                     .selected(self.source_open)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.source_open = !this.source_open;
                         cx.notify();
                     })),
             )
-            .when(self.view.is_none(), |el| {
-                el.child(
-                    Button::new("initial-filters")
-                        .small()
-                        .ghost()
-                        .icon(IconName::Settings2)
-                        .label("Filters")
-                        .selected(self.filters_open)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.filters_open = !this.filters_open;
-                            cx.notify();
-                        })),
-                )
-            })
+            .child(
+                Button::new("refresh")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Redo2)
+                    .tooltip("Rescan · Ctrl+R")
+                    .disabled(self.source.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(false, cx))),
+            )
+            .child(
+                Button::new("filters")
+                    .small()
+                    .ghost()
+                    .icon(IconName::Settings2)
+                    .tooltip("Scan filters")
+                    .when(self.prefs.filters.count() > 0, |button| {
+                        button.label(self.prefs.filters.count().to_string())
+                    })
+                    .selected(self.filters_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.filters_open = !this.filters_open;
+                        cx.notify();
+                    })),
+            )
             .child(
                 Button::new("theme")
                     .small()
@@ -707,211 +788,189 @@ impl CodeExplorer {
     }
     fn render_source(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Paint::new(self.prefs.dark);
-        v_flex().px_5().py_4().gap_3().border_b_1().border_color(p.border).bg(p.panel).flex_shrink_0()
-            .child(h_flex().gap_3().child(div().w(px(90.)).text_sm().font_weight(FontWeight::MEDIUM).child("Open source"))
-                .child(div().flex_1().child(Input::new(&self.source_input).small()))
-                .child(Button::new("open-source").primary().small().label("Open & scan")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_input(cx))))
-                .child(Button::new("reclone").small().label("Reclone").tooltip("Clone a fresh copy, preserving the cache until it succeeds")
-                    .disabled(!matches!(Source::parse(self.source_input.read(cx).value().as_str()), Ok(Source::Repository(_))))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        match Source::parse(this.source_input.read(cx).value().as_str()) {
-                            Ok(source @ Source::Repository(_)) => this.start(source, true, cx),
-                            _ => { this.error = Some("Enter a public HTTPS repository URL to reclone".into()); cx.notify(); }
-                        }
-                    }))))
-            .child(div().text_xs().text_color(p.muted).child("Local folders and public HTTPS repositories · cached clones reopen instantly · no credentials required"))
-    }
-    fn render_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Paint::new(self.prefs.dark);
-        let view = self.view.as_ref();
-        let at_root = view.is_none_or(|view| view.crumbs.len() <= 1);
-        let crumbs = view.map(|view| view.crumbs.clone()).unwrap_or_default();
         h_flex()
-            .px_5()
-            .h(px(58.))
+            .h(px(44.))
+            .px_3()
             .gap_2()
+            .border_b_1()
+            .border_color(p.border)
+            .bg(p.panel)
             .flex_shrink_0()
             .child(
-                Button::new("up")
-                    .small()
-                    .ghost()
-                    .icon(IconName::ArrowLeft)
-                    .tooltip("Parent directory · Alt+Left")
-                    .disabled(at_root)
-                    .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
+                div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .children(crumbs.into_iter().enumerate().map(|(i, (label, path))| {
-                        h_flex()
-                            .gap_1()
-                            .when(i > 0, |el| {
-                                el.child(
-                                    Icon::new(IconName::ChevronRight)
-                                        .xsmall()
-                                        .text_color(p.muted),
-                                )
-                            })
-                            .child(
-                                Button::new(("crumb", i))
-                                    .small()
-                                    .ghost()
-                                    .label(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.navigate(path.clone(), cx)
-                                    })),
-                            )
+                    .child(Input::new(&self.source_input).small()),
+            )
+            .child(
+                Button::new("open-source")
+                    .primary()
+                    .small()
+                    .label("Open & scan")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_input(cx))),
+            )
+            .child(
+                Button::new("reclone")
+                    .small()
+                    .label("Reclone")
+                    .tooltip("Clone a fresh copy, preserving the cache until it succeeds")
+                    .disabled(!matches!(
+                        Source::parse(self.source_input.read(cx).value().as_str()),
+                        Ok(Source::Repository(_))
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Ok(source @ Source::Repository(_)) =
+                            Source::parse(this.source_input.read(cx).value().as_str())
+                        {
+                            this.start(source, true, cx);
+                        }
                     })),
             )
-            .when(self.view_loading, |el| el.child(Spinner::new().small()))
+    }
+    fn render_languages(&self, view: &ViewData, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Paint::new(self.prefs.dark);
+        v_flex()
+            .flex_shrink_0()
             .child(
-                h_flex().gap_1().p_1().rounded_md().bg(p.raised).children(
-                    [
-                        (SizeMetric::TotalLoc, "Total LOC"),
-                        (SizeMetric::CodeLoc, "Code LOC"),
-                        (SizeMetric::FileCount, "Files"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (metric, label))| {
-                        Button::new(("metric", i))
-                            .small()
-                            .ghost()
-                            .label(label)
-                            .selected(self.prefs.metric == metric)
-                            .on_click(cx.listener(move |this, _, _, cx| this.metric(metric, cx)))
-                    }),
+                h_flex()
+                    .id("language-summary")
+                    .h(px(28.))
+                    .px_3()
+                    .gap_3()
+                    .overflow_x_scroll()
+                    .children(view.languages.iter().enumerate().map(|(i, language)| {
+                        let name = language.language.clone();
+                        let exclude = name.clone();
+                        h_flex()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                Button::new(("lang", i))
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Asterisk).xsmall().text_color(hex(
+                                        language.color.as_deref().unwrap_or("#8b949e"),
+                                    )))
+                                    .label(format!("{} {:.1}%", name, language.percent))
+                                    .disabled(name == "Other")
+                                    .tooltip(if name == "Other" {
+                                        "Other includes small language groups".into()
+                                    } else {
+                                        format!("Show only {name}")
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.isolate(name.clone(), window, cx)
+                                    })),
+                            )
+                            .when(exclude != "Other", |el| {
+                                el.child(
+                                    Button::new(("exclude-lang", i))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Close)
+                                        .tooltip(format!("Exclude {exclude}"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.exclude(None, Some(exclude.clone()), window, cx)
+                                        })),
+                                )
+                            })
+                    })),
+            )
+            .child(language_bar(&view.languages, px(3.), p.raised))
+    }
+    fn render_view_controls(
+        &self,
+        view: &ViewData,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = Paint::new(self.prefs.dark);
+        let details = format!(
+            "{}\n{}\n{} files · {} total lines\n{} code · {} comments · {} blank",
+            view.name,
+            view.path.display(),
+            number(view.totals.files),
+            number(view.totals.total_loc),
+            number(view.totals.code_loc),
+            number(view.totals.comment_loc),
+            number(view.totals.blank_loc)
+        );
+        let summary = if compact {
+            format!(
+                "{} files · {} LOC",
+                number(view.totals.files),
+                number(view.totals.total_loc)
+            )
+        } else {
+            format!(
+                "{} files · {} LOC · {} code · {} comments · {} blank",
+                number(view.totals.files),
+                number(view.totals.total_loc),
+                number(view.totals.code_loc),
+                number(view.totals.comment_loc),
+                number(view.totals.blank_loc)
+            )
+        };
+        h_flex()
+            .h(px(36.))
+            .px_3()
+            .gap_3()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div().flex_1().min_w(px(140.)).max_w(px(300.)).child(
+                    Input::new(&self.search_input)
+                        .small()
+                        .prefix(Icon::new(IconName::Search).small()),
                 ),
             )
+            .child(div().flex_1())
             .child(
-                Button::new("refresh")
-                    .small()
-                    .ghost()
-                    .icon(IconName::Redo2)
-                    .tooltip("Rescan · Ctrl+R")
-                    .disabled(self.source.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(false, cx))),
+                div()
+                    .id("directory-totals")
+                    .text_xs()
+                    .text_color(p.muted)
+                    .truncate()
+                    .child(summary)
+                    .tooltip(move |window, cx| Tooltip::new(details.clone()).build(window, cx)),
             )
             .child(
-                Button::new("filters")
+                Button::new("row-bars")
                     .small()
                     .ghost()
-                    .icon(IconName::Settings2)
-                    .label(if self.prefs.filters.count() > 0 {
-                        format!("Filters · {}", self.prefs.filters.count())
-                    } else {
-                        "Filters".into()
-                    })
-                    .selected(self.filters_open)
+                    .icon(IconName::ChartPie)
+                    .tooltip("Language mini-bars")
+                    .selected(self.prefs.row_bars)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.filters_open = !this.filters_open;
+                        this.prefs.row_bars = !this.prefs.row_bars;
+                        this.persist();
                         cx.notify();
                     })),
             )
-    }
-    fn render_overview(&self, view: &ViewData, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Paint::new(self.prefs.dark);
-        v_flex()
-            .px_6()
-            .pb_4()
-            .gap_4()
-            .flex_shrink_0()
-            .child(
-                h_flex()
-                    .gap_6()
-                    .flex_wrap()
-                    .items_end()
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted)
-                                    .child("DIRECTORY OVERVIEW"),
-                            )
-                            .child(
-                                div()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(view.name.clone()),
-                            ),
-                    )
-                    .children(
-                        [
-                            ("Total lines", view.totals.total_loc),
-                            ("Code", view.totals.code_loc),
-                            ("Comments", view.totals.comment_loc),
-                            ("Blank", view.totals.blank_loc),
-                            ("Files", view.totals.files),
-                        ]
-                        .into_iter()
-                        .map(|(label, value)| {
-                            v_flex()
-                                .gap_1()
-                                .child(div().text_xs().text_color(p.muted).child(label))
-                                .child(
-                                    div()
-                                        .text_lg()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(number(value)),
-                                )
-                        }),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_3()
-                    .child(language_bar(&view.languages, px(9.), p.raised))
-                    .child(h_flex().gap_4().flex_wrap().children(
-                        view.languages.iter().enumerate().map(|(i, language)| {
-                            let name = language.language.clone();
-                            let exclude = name.clone();
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Button::new(("lang", i))
-                                        .xsmall()
-                                        .ghost()
-                                        .icon(Icon::new(IconName::Asterisk).xsmall().text_color(
-                                            hex(language.color.as_deref().unwrap_or("#8b949e")),
-                                        ))
-                                        .label(format!("{}  {:.1}%", name, language.percent))
-                                        .disabled(name == "Other")
-                                        .tooltip(if name == "Other" {
-                                            "Other includes small language groups".into()
-                                        } else {
-                                            format!("Show only {name}")
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.isolate(name.clone(), window, cx)
-                                        })),
-                                )
-                                .when(exclude != "Other", |el| {
-                                    el.child(
-                                        Button::new(("exclude-lang", i))
-                                            .xsmall()
-                                            .ghost()
-                                            .icon(IconName::Close)
-                                            .tooltip(format!("Exclude {exclude}"))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.exclude(
-                                                    None,
-                                                    Some(exclude.clone()),
-                                                    window,
-                                                    cx,
-                                                )
-                                            })),
-                                    )
-                                })
-                        }),
-                    )),
+            .children(
+                [
+                    (Pane::List, "List", IconName::Menu),
+                    (Pane::Map, "Map", IconName::Map),
+                    (Pane::Split, "Split", IconName::PanelLeft),
+                ]
+                .into_iter()
+                .filter(|(pane, _, _)| !compact || *pane != Pane::Split)
+                .map(|(pane, label, icon)| {
+                    Button::new(label)
+                        .small()
+                        .ghost()
+                        .icon(icon)
+                        .label(label)
+                        .selected(
+                            self.pane == pane
+                                || (compact && self.pane == Pane::Split && pane == Pane::List),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pane = pane;
+                            cx.notify();
+                        }))
+                }),
             )
     }
     fn render_list(&mut self, view: Arc<ViewData>, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1698,64 +1757,8 @@ impl Render for CodeExplorer {
                 .h_full()
                 .min_w_0()
                 .min_h_0()
-                .child(self.render_controls(cx))
-                .child(self.render_overview(&view, cx))
-                .child(
-                    h_flex()
-                        .h(px(48.))
-                        .px_5()
-                        .gap_3()
-                        .border_t_1()
-                        .border_b_1()
-                        .border_color(p.border)
-                        .child(
-                            div().flex_1().max_w(px(370.)).child(
-                                Input::new(&self.search_input)
-                                    .small()
-                                    .prefix(Icon::new(IconName::Search).small()),
-                            ),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("row-bars")
-                                .small()
-                                .ghost()
-                                .icon(IconName::ChartPie)
-                                .tooltip("Language mini-bars")
-                                .selected(self.prefs.row_bars)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.prefs.row_bars = !this.prefs.row_bars;
-                                    this.persist();
-                                    cx.notify();
-                                })),
-                        )
-                        .children(
-                            [
-                                (Pane::List, "List", IconName::Menu),
-                                (Pane::Map, "Map", IconName::Map),
-                                (Pane::Split, "Split", IconName::PanelLeft),
-                            ]
-                            .into_iter()
-                            .filter(|(pane, _, _)| !compact || *pane != Pane::Split)
-                            .map(|(pane, label, icon)| {
-                                Button::new(label)
-                                    .small()
-                                    .ghost()
-                                    .icon(icon)
-                                    .label(label)
-                                    .selected(
-                                        self.pane == pane
-                                            || (compact
-                                                && self.pane == Pane::Split
-                                                && pane == Pane::List),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pane = pane;
-                                        cx.notify();
-                                    }))
-                            }),
-                        ),
-                )
+                .child(self.render_languages(&view, cx))
+                .child(self.render_view_controls(&view, compact, cx))
                 .child(div().flex_1().min_h_0().child(body))
                 .when_some(self.selected.clone(), |el, row| {
                     el.child(self.render_inspector(row, cx))
@@ -1787,7 +1790,7 @@ impl Render for CodeExplorer {
             .on_action(cx.listener(|this, _: &TotalMetric, _, cx| this.metric(SizeMetric::TotalLoc,cx)))
             .on_action(cx.listener(|this, _: &CodeMetric, _, cx| this.metric(SizeMetric::CodeLoc,cx)))
             .on_action(cx.listener(|this, _: &FileMetric, _, cx| this.metric(SizeMetric::FileCount,cx)))
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(window.viewport_size().width < px(1000.),cx))
             .when(self.source_open, |el| el.child(self.render_source(cx)))
             .when_some(self.error.clone(), |el,error| el.child(h_flex().px_5().py_3().gap_3().bg(hex("#c45f5f").opacity(0.12)).flex_shrink_0()
                 .child(Icon::new(IconName::TriangleAlert).small().text_color(hex("#df8888")))
