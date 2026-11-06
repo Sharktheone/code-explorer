@@ -21,58 +21,83 @@ pub fn layout_children(
     max_items: usize,
     other_color: &str,
 ) -> Vec<TreemapRect> {
-    let mut children = node.children.clone();
-    children.sort_by_key(|child| std::cmp::Reverse(metric.value(&child.totals)));
-
-    let max_items = max_items.max(1);
-    let mut visible: Vec<_> = children.into_iter().take(max_items).collect();
-    let hidden_total: u64 = node
+    // Borrow children: cloning a directory here would clone its entire subtree on every slider move.
+    let mut candidates: Vec<_> = node
         .children
         .iter()
-        .skip(visible.len())
-        .map(|child| metric.value(&child.totals))
-        .sum();
-
-    let mut items: Vec<(String, String, u64, String, String, String)> = visible
-        .drain(..)
         .map(|child| {
-            let (display_child, display_name) = collapse_directory_chain(&child);
-            let value = metric.value(&display_child.totals);
-            let base_color = display_child
+            let (display, name) = collapse_directory_chain(child);
+            let language = display
                 .languages
-                .first()
-                .and_then(|language| language.color.clone())
-                .unwrap_or_else(|| "#8b949e".to_string());
-            let path = display_child.path.to_string_lossy().into_owned();
+                .iter()
+                .max_by_key(|language| metric.value(&language.totals));
+            (
+                display.path.clone(),
+                name,
+                display.totals.clone(),
+                language
+                    .and_then(|language| language.color.clone())
+                    .unwrap_or_else(|| "#8b949e".into()),
+            )
+        })
+        .chain(node.files.iter().map(|file| {
+            (
+                file.path.clone(),
+                file.name.clone(),
+                file.totals.clone(),
+                file.color.clone().unwrap_or_else(|| "#8b949e".into()),
+            )
+        }))
+        .filter(|(_, _, totals, _)| metric.value(totals) > 0)
+        .collect();
+    candidates.sort_by(|a, b| {
+        metric
+            .value(&b.2)
+            .cmp(&metric.value(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let max_items = max_items.max(1);
+    let hidden_count = candidates.len().saturating_sub(max_items);
+    let hidden_total = candidates
+        .iter()
+        .skip(max_items)
+        .map(|(_, _, totals, _)| metric.value(totals))
+        .sum::<u64>();
+    let mut items: Vec<_> = candidates
+        .into_iter()
+        .take(max_items)
+        .map(|(path, name, totals, color)| {
+            let path = path.to_string_lossy().into_owned();
+            let value = metric.value(&totals);
+            let tooltip = format!(
+                "{path}\n{}: {value}\nFiles: {}\nCode: {}\nComments: {}\nBlanks: {}",
+                metric.label(),
+                totals.files,
+                totals.code_loc,
+                totals.comment_loc,
+                totals.blank_loc
+            );
             (
                 path.clone(),
-                display_name,
+                name,
                 value,
-                varied_color(&base_color, &path),
-                path.clone(),
-                format!(
-                    "{}\n{}\nValue: {}\nFiles: {}\nTotal LOC: {}\nCode: {}\nComments: {}\nBlanks: {}",
-                    display_child.name,
-                    display_child.path.display(),
-                    value,
-                    display_child.totals.files,
-                    display_child.totals.total_loc,
-                    display_child.totals.code_loc,
-                    display_child.totals.comment_loc,
-                    display_child.totals.blank_loc
-                ),
+                varied_color(&color, &path),
+                path,
+                tooltip,
             )
         })
         .collect();
-
     if hidden_total > 0 {
         items.push((
-            "other".to_string(),
-            "Other".to_string(),
+            "other".into(),
+            format!("Other ({hidden_count})"),
             hidden_total,
-            other_color.to_string(),
+            other_color.into(),
             String::new(),
-            format!("Other\nValue: {hidden_total}"),
+            format!(
+                "{hidden_count} more items · {hidden_total} {}",
+                metric.label()
+            ),
         ));
     }
 
@@ -287,5 +312,53 @@ mod tests {
             .filter(|rect| rect.width < 0.01 || rect.height < 0.01)
             .count();
         assert!(thin_rects < rects.len() / 4);
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::{CodeTotals, FileNode};
+    use std::path::{Path, PathBuf};
+    #[test]
+    fn unsorted_children_and_direct_files_preserve_area_and_aggregate_remainder() {
+        let mut root = DirectoryNode::new(PathBuf::from("/repo"), Path::new("/repo"));
+        for (name, value) in [("small", 1), ("large", 100), ("middle", 10)] {
+            let mut child = DirectoryNode::new(root.path.join(name), &root.path);
+            child.totals = CodeTotals {
+                total_loc: value,
+                files: 1,
+                ..Default::default()
+            };
+            root.children.push(child);
+        }
+        root.files.push(FileNode {
+            path: root.path.join("main.rs"),
+            name: "main.rs".into(),
+            totals: CodeTotals {
+                total_loc: 50,
+                files: 1,
+                ..Default::default()
+            },
+            language: "Rust".into(),
+            color: None,
+        });
+        let rects = layout_children(&root, SizeMetric::TotalLoc, 2, "#888888");
+        assert_eq!(rects.iter().map(|r| r.value).sum::<u64>(), 161);
+        assert_eq!(rects.iter().find(|r| r.id == "other").unwrap().value, 11);
+        assert!(rects.iter().any(|r| r.path.ends_with("main.rs")));
+        assert!((rects.iter().map(|r| r.width * r.height).sum::<f32>() - 1.).abs() < 0.001);
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let intersection = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+                let height = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+                assert!(intersection <= 0.0001 || height <= 0.0001);
+            }
+        }
+    }
+    #[test]
+    fn zero_metric_has_no_degenerate_tiles() {
+        let root = DirectoryNode::new(PathBuf::from("/repo"), Path::new("/repo"));
+        assert!(layout_children(&root, SizeMetric::CodeLoc, 24, "#888888").is_empty());
     }
 }

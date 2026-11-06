@@ -12,7 +12,12 @@ code-explorer-core = { path = "../core" }
 code-explorer-git = { path = "../git" }
 dirs.workspace = true
 rfd.workspace = true
-slint.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+gpui-component-assets.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
-[build-dependencies]
-slint-build = "1.14"
+[dev-dependencies]
+tempfile.workspace = true
+gpui = { workspace = true, features = ["test-support"] }

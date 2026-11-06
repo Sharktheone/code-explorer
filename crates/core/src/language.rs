@@ -84,10 +84,9 @@ impl LanguageRegistry {
         if let Some(filename) = path
             .file_name()
             .map(|value| value.to_string_lossy().to_lowercase())
+            && let Some(language) = self.filename_lookup.get(&filename)
         {
-            if let Some(language) = self.filename_lookup.get(&filename) {
-                return Some(language.clone());
-            }
+            return Some(language.clone());
         }
 
         path.extension()
@@ -107,6 +106,20 @@ fn insert_language_mapping(
         return;
     };
 
+    // Use the counting engine's conventional extension choice when Linguist lists
+    // several languages for one extension (for example Markdown versus GCC .md).
+    if key.starts_with('.')
+        && let Some(preferred) =
+            tokei::LanguageType::from_file_extension(key.trim_start_matches('.'))
+    {
+        if candidate == preferred.name() {
+            lookup.insert(key, candidate.to_string());
+            return;
+        }
+        if existing == preferred.name() {
+            return;
+        }
+    }
     let existing_has_color = definitions
         .get(existing)
         .and_then(|definition| definition.color.as_ref())
@@ -133,5 +146,27 @@ mod tests {
             registry.language_for_path(std::path::Path::new("src/main.rs")),
             Some("Rust".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn common_ambiguous_extensions_follow_the_counting_engine() {
+        let registry = LanguageRegistry::bundled().unwrap();
+        for (path, language) in [
+            ("README.md", "Markdown"),
+            ("index.ts", "TypeScript"),
+            ("index.js", "JavaScript"),
+            ("Cargo.toml", "TOML"),
+        ] {
+            assert_eq!(
+                registry
+                    .language_for_path(std::path::Path::new(path))
+                    .as_deref(),
+                Some(language)
+            );
+        }
     }
 }

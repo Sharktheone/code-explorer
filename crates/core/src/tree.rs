@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SizeMetric {
+    #[default]
     TotalLoc,
     CodeLoc,
     FileCount,
@@ -23,12 +24,6 @@ impl SizeMetric {
             SizeMetric::CodeLoc => "Code LOC",
             SizeMetric::FileCount => "Files",
         }
-    }
-}
-
-impl Default for SizeMetric {
-    fn default() -> Self {
-        Self::TotalLoc
     }
 }
 
