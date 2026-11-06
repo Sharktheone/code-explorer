@@ -73,7 +73,7 @@ cargo run -p code-explorer-core --example scan_profile -- /path/to/repository
 cargo run -p code-explorer-git --example clone_profile -- https://github.com/owner/repository.git
 ```
 
-Tests cover scanner totals, directory pruning, hidden/ignored/depth filters, cancellation, bounded diagnostics, tree assembly, treemap area/aggregation, ambiguous language extensions, search/navigation, metric shares, CSV escaping, preferences defaults, worker supersession/recovery, and GPUI state transitions for cancellation, invalid filters, and metric changes. GPUI tests use its test platform and do not require a live GPU. CI runs formatting, Clippy, workspace tests, and a desktop build on Linux.
+Tests cover scanner totals, directory pruning, hidden/ignored/depth filters, cancellation, bounded diagnostics, tree assembly, treemap area/aggregation and rendered tile bounds, ambiguous language extensions, search/navigation, metric shares, CSV escaping, preferences defaults, worker supersession/recovery, and GPUI state transitions for cancellation, invalid filters, and metric changes. GPUI tests use its test platform and do not require a live GPU. CI runs formatting, Clippy, workspace tests, and a desktop build on Linux.
 
 A local release-mode stress run indexed 10,001 file paths and 20,002,000 lines in 7.51 seconds, emitting 76 progress updates. This synthetic fixture used hard-linked Rust files and a warm filesystem cache. A public HTTPS clone was also checked against a small GitHub repository.
 

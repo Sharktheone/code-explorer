@@ -1291,6 +1291,8 @@ impl CodeExplorer {
             )
             .child(
                 div()
+                    .id("treemap-viewport")
+                    .debug_selector(|| "treemap-viewport".into())
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -1326,34 +1328,47 @@ impl CodeExplorer {
                         let area = tile.width * tile.height;
                         div()
                             .id(("tile", i))
+                            .debug_selector(move || format!("treemap-cell-{i}"))
                             .absolute()
                             .left(relative(tile.x))
                             .top(relative(tile.y))
                             .w(relative(tile.width))
                             .h(relative(tile.height))
-                            .p(px(3.))
+                            .min_w_0()
+                            .min_h_0()
                             .child(
                                 v_flex()
                                     .id(("tile-inner", i))
+                                    .debug_selector(move || format!("treemap-face-{i}"))
                                     .size_full()
                                     .min_w_0()
+                                    .min_h_0()
                                     .overflow_hidden()
-                                    .rounded_md()
-                                    .p_3()
-                                    .gap_1()
-                                    .bg(color.opacity(if hovered || selected {
-                                        0.40
-                                    } else {
-                                        0.19
-                                    }))
-                                    .border_1()
-                                    .border_color(if hovered || selected {
-                                        p.accent
-                                    } else {
-                                        color.opacity(0.55)
-                                    })
+                                    .child(
+                                        canvas(
+                                            |_, _, _| (),
+                                            move |bounds, (), window, _| {
+                                                window.paint_quad(treemap_tile_quad(
+                                                    bounds,
+                                                    color.opacity(if hovered || selected {
+                                                        0.40
+                                                    } else {
+                                                        0.19
+                                                    }),
+                                                    if hovered || selected {
+                                                        p.accent
+                                                    } else {
+                                                        color.opacity(0.55)
+                                                    },
+                                                ));
+                                            },
+                                        )
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    )
                                     .cursor_pointer()
-                                    .hover(move |style| style.bg(color.opacity(0.35)))
                                     .on_hover(cx.listener(move |this, active, _, cx| {
                                         this.hovered = if *active && !is_other {
                                             Some(hover_path.clone())
@@ -1384,28 +1399,42 @@ impl CodeExplorer {
                                         area > 0.008 && tile.width > 0.08 && tile.height > 0.07,
                                         |el| {
                                             el.child(
-                                                div()
-                                                    .truncate()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(tile.label.clone()),
-                                            )
-                                        },
-                                    )
-                                    .when(
-                                        area > 0.025 && tile.width > 0.12 && tile.height > 0.12,
-                                        |el| {
-                                            el.child(
-                                                div()
-                                                    .text_lg()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(number(tile.value)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(p.muted)
-                                                    .child(view.metric.label()),
+                                                v_flex()
+                                                    .absolute()
+                                                    .top(px(15.))
+                                                    .left(px(15.))
+                                                    .right(px(15.))
+                                                    .bottom(px(15.))
+                                                    .min_w_0()
+                                                    .min_h_0()
+                                                    .overflow_hidden()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_sm()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child(tile.label.clone()),
+                                                    )
+                                                    .when(
+                                                        area > 0.025
+                                                            && tile.width > 0.12
+                                                            && tile.height > 0.12,
+                                                        |el| {
+                                                            el.child(
+                                                                div()
+                                                                    .text_lg()
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .child(number(tile.value)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(p.muted)
+                                                                    .child(view.metric.label()),
+                                                            )
+                                                        },
+                                                    ),
                                             )
                                         },
                                     ),
@@ -1848,6 +1877,15 @@ impl Paint {
 fn hex(value: &str) -> Hsla {
     rgb(u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(0x8b949e)).into()
 }
+// Draw decoration inside the allocated cell instead of using layout padding/borders.
+// Fixed padding otherwise gives narrow treemap cells an intrinsic minimum size.
+fn treemap_tile_quad(bounds: Bounds<Pixels>, background: Hsla, border: Hsla) -> PaintQuad {
+    let edge = bounds.size.width.min(bounds.size.height).max(px(0.));
+    let face = bounds.inset(px(3.).min(edge / 4.));
+    let radius = px(6.).min(face.size.width / 2.).min(face.size.height / 2.);
+    let stroke = px(1.).min(radius);
+    quad(face, radius, background, stroke, border, BorderStyle::Solid)
+}
 fn language_bar(
     languages: &[LanguageBreakdown],
     height: Pixels,
@@ -1946,6 +1984,126 @@ mod tests {
             progress: ScanProgress::default(),
             warnings: Vec::new(),
         }))
+    }
+    #[gpui::test]
+    fn narrow_treemap_tiles_stay_inside_their_cells(cx: &mut TestAppContext) {
+        let handle = test_window(cx);
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        let snapshot = empty_snapshot();
+        for (width, height, fraction) in [
+            (760., 600., 0.02),
+            (1380., 900., 0.02),
+            (900., 700., 0.002),
+            (760., 600., 0.0001),
+        ] {
+            let mut view = ViewData::prepare(
+                snapshot.clone(),
+                snapshot.root.path.clone(),
+                SizeMetric::TotalLoc,
+                24,
+                String::new(),
+                Sort::Size,
+            );
+            let major = 1. - fraction;
+            view.tiles = [
+                (0., 0., major, major),
+                (major, 0., fraction, 1.),
+                (0., major, major, fraction),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(
+                |(i, (x, y, width, height))| code_explorer_core::treemap::TreemapRect {
+                    id: i.to_string(),
+                    label: "tile".into(),
+                    x,
+                    y,
+                    width,
+                    height,
+                    value: 1,
+                    color: "#dea584".into(),
+                    path: format!("/fixture/{i}"),
+                    tooltip: "tile".into(),
+                },
+            )
+            .collect();
+            handle
+                .update(&mut visual, |this, _, cx| {
+                    this.view = Some(Arc::new(view));
+                    this.pane = Pane::Map;
+                    this.source_open = false;
+                    cx.notify();
+                })
+                .unwrap();
+            visual.simulate_resize(size(px(width), px(height)));
+            visual.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            let viewport = visual.debug_bounds("treemap-viewport").unwrap();
+            for (cell, face) in [
+                ("treemap-cell-1", "treemap-face-1"),
+                ("treemap-cell-2", "treemap-face-2"),
+            ] {
+                let cell = visual.debug_bounds(cell).unwrap();
+                let face = visual.debug_bounds(face).unwrap();
+                for boundary in [cell, viewport] {
+                    assert!(
+                        face.left() >= boundary.left() - px(0.1),
+                        "{face:?} extends left of {boundary:?}"
+                    );
+                    assert!(
+                        face.top() >= boundary.top() - px(0.1),
+                        "{face:?} extends above {boundary:?}"
+                    );
+                    assert!(
+                        face.right() <= boundary.right() + px(0.1),
+                        "{face:?} extends right of {boundary:?}"
+                    );
+                    assert!(
+                        face.bottom() <= boundary.bottom() + px(0.1),
+                        "{face:?} extends below {boundary:?}"
+                    );
+                }
+            }
+            if fraction == 0.02 {
+                let face = visual.debug_bounds("treemap-face-1").unwrap();
+                visual.simulate_mouse_move(face.center(), None, Modifiers::default());
+                handle
+                    .read_with(&visual, |this, _| {
+                        assert_eq!(
+                            this.hovered.as_deref(),
+                            Some(std::path::Path::new("/fixture/1"))
+                        )
+                    })
+                    .unwrap();
+            }
+        }
+    }
+    #[test]
+    fn treemap_decoration_fits_subpixel_cells() {
+        for (width, height) in [
+            (100., 200.),
+            (14., 200.),
+            (200., 2.),
+            (0.1, 200.),
+            (200., 0.1),
+            (0., 0.),
+        ] {
+            let cell = Bounds::new(point(px(10.), px(20.)), size(px(width), px(height)));
+            let decoration = treemap_tile_quad(cell, gpui::black(), gpui::white());
+            assert!(
+                decoration.bounds.size.width >= px(0.) && decoration.bounds.size.height >= px(0.)
+            );
+            assert!(
+                decoration.bounds.left() >= cell.left() && decoration.bounds.top() >= cell.top()
+            );
+            assert!(
+                decoration.bounds.right() <= cell.right()
+                    && decoration.bounds.bottom() <= cell.bottom()
+            );
+            assert!(decoration.border_widths.left * 2. <= decoration.bounds.size.width);
+            assert!(decoration.border_widths.top * 2. <= decoration.bounds.size.height);
+        }
     }
     #[gpui::test]
     fn cancelling_retains_the_last_snapshot_and_visible_view(cx: &mut TestAppContext) {
